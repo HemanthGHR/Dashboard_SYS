@@ -1,0 +1,369 @@
+// prisma/schema.prisma
+
+generator client {
+  provider = "prisma-client-js"
+  binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// TENANT MANAGEMENT
+// ============================================
+
+model Tenant {
+  id        String   @id @default(uuid())
+  name      String
+  subdomain String   @unique
+  slug      String   @unique
+  
+  // Branding and customization
+  logoUrl       String?
+  primaryColor  String   @default("#1890ff")
+  secondaryColor String  @default("#52c41a")
+  customCss     String?  @db.Text
+  
+  // Subscription and limits
+  plan          String   @default("free") // free, pro, enterprise
+  maxUsers      Int      @default(10)
+  maxDashboards Int      @default(5)
+  storageLimit  BigInt   @default(1073741824) // 1GB in bytes
+  
+  // Status
+  status        String   @default("active") // active, suspended, cancelled
+  isActive      Boolean  @default(true)
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  // Relations
+  users           User[]
+  dashboards      Dashboard[]
+  dataConnections DataConnection[]
+  datasets        Dataset[]
+  salesData       SalesData[]
+  customerData    CustomerData[]
+  auditLogs       AuditLog[]
+
+  @@index([subdomain])
+  @@index([slug])
+  @@index([status])
+}
+
+// ============================================
+// USER MANAGEMENT
+// ============================================
+
+model User {
+  id       String  @id @default(uuid())
+  tenantId String
+  tenant   Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  // Authentication
+  email        String
+  passwordHash String
+  
+  // Profile
+  firstName String?
+  lastName  String?
+  avatarUrl String?
+  
+  // Role and permissions
+  role     String  @default("viewer") // admin, editor, viewer
+  
+  // Status
+  isActive Boolean @default(true)
+  lastLoginAt DateTime?
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  // Relations
+  dashboards       Dashboard[]
+  dashboardLayouts DashboardLayout[]
+  refreshTokens    RefreshToken[]
+  auditLogs        AuditLog[]
+
+  @@unique([tenantId, email])
+  @@index([tenantId])
+  @@index([email])
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  
+  @@index([userId])
+  @@index([token])
+}
+
+// ============================================
+// DASHBOARD MANAGEMENT
+// ============================================
+
+model Dashboard {
+  id          String  @id @default(uuid())
+  tenantId    String
+  tenant      Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  createdById String
+  createdBy   User    @relation(fields: [createdById], references: [id])
+  
+  // Dashboard metadata
+  name        String
+  description String?  @db.Text
+  slug        String
+  
+  // Configuration
+  isPublic    Boolean  @default(false)
+  isTemplate  Boolean  @default(false)
+  
+  // Layout configuration (JSON)
+  defaultLayout Json?
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  // Relations
+  widgets   Widget[]
+  layouts   DashboardLayout[]
+
+  @@unique([tenantId, slug])
+  @@index([tenantId])
+  @@index([createdById])
+}
+
+model Widget {
+  id          String    @id @default(uuid())
+  dashboardId String
+  dashboard   Dashboard @relation(fields: [dashboardId], references: [id], onDelete: Cascade)
+  
+  // Widget configuration
+  type        String    // chart, kpi, table, text, filter
+  title       String
+  description String?   @db.Text
+  
+  // Data configuration
+  datasetId   String?
+  dataset     Dataset?  @relation(fields: [datasetId], references: [id], onDelete: SetNull)
+  
+  // Widget-specific configuration (JSON)
+  config      Json      // Chart type, colors, axes, filters, etc.
+  
+  // Position (default position, can be overridden per user)
+  x           Int       @default(0)
+  y           Int       @default(0)
+  w           Int       @default(4)
+  h           Int       @default(4)
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([dashboardId])
+  @@index([datasetId])
+}
+
+model DashboardLayout {
+  id          String    @id @default(uuid())
+  userId      String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  dashboardId String
+  dashboard   Dashboard @relation(fields: [dashboardId], references: [id], onDelete: Cascade)
+  
+  // Layout configuration (JSON)
+  // Stores responsive layouts for different breakpoints
+  layouts     Json
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([userId, dashboardId])
+  @@index([userId])
+  @@index([dashboardId])
+}
+
+// ============================================
+// DATA MANAGEMENT
+// ============================================
+
+model DataConnection {
+  id       String @id @default(uuid())
+  tenantId String
+  tenant   Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  // Connection details
+  name     String
+  type     String // postgresql, mysql, mongodb, api, csv
+  
+  // Connection configuration (JSON, encrypted)
+  config   Json   // host, port, database, credentials, etc.
+  
+  // Status
+  isActive Boolean @default(true)
+  lastTestedAt DateTime?
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  // Relations
+  datasets Dataset[]
+
+  @@index([tenantId])
+}
+
+model Dataset {
+  id             String          @id @default(uuid())
+  tenantId       String
+  tenant         Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  connectionId   String?
+  connection     DataConnection? @relation(fields: [connectionId], references: [id], onDelete: SetNull)
+  
+  // Dataset metadata
+  name           String
+  description    String?         @db.Text
+  
+  // Data source
+  sourceType     String          // query, table, csv, api
+  sourceConfig   Json            // SQL query, table name, file path, API endpoint, etc.
+  
+  // Schema (JSON)
+  schema         Json?           // Column names, types, descriptions
+  
+  // Cache configuration
+  cacheEnabled   Boolean         @default(true)
+  cacheDuration  Int             @default(300) // seconds
+  lastCachedAt   DateTime?
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  // Relations
+  widgets Widget[]
+
+  @@index([tenantId])
+  @@index([connectionId])
+}
+
+// ============================================
+// SAMPLE DATA TABLES (for demo purposes)
+// ============================================
+
+model SalesData {
+  id         String   @id @default(uuid())
+  tenantId   String
+  tenant     Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  // Sales information
+  date       DateTime
+  product    String
+  category   String
+  region     String
+  revenue    Decimal  @db.Decimal(10, 2)
+  quantity   Int
+  customerId String?
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+
+  @@index([tenantId])
+  @@index([date])
+  @@index([tenantId, date])
+  @@index([tenantId, category])
+  @@index([tenantId, region])
+}
+
+model CustomerData {
+  id         String   @id @default(uuid())
+  tenantId   String
+  tenant     Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  // Customer information
+  name       String
+  email      String
+  company    String?
+  country    String
+  city       String
+  segment    String   // enterprise, smb, individual
+  
+  // Metrics
+  totalSpent Decimal  @db.Decimal(10, 2)
+  orderCount Int
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tenantId])
+  @@index([tenantId, segment])
+}
+
+// ============================================
+// AUDIT LOGGING
+// ============================================
+
+model AuditLog {
+  id        String   @id @default(uuid())
+  tenantId  String
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  
+  // Event details
+  action    String   // login, logout, create, update, delete, export
+  resource  String   // dashboard, widget, dataset, user
+  resourceId String?
+  details   Json?    // Additional event data
+  
+  // Request metadata
+  ipAddress String?
+  userAgent String?
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+
+  @@index([tenantId])
+  @@index([userId])
+  @@index([tenantId, action])
+  @@index([tenantId, createdAt])
+}
+
+// ============================================
+// SCHEDULED REPORTS
+// ============================================
+
+model ScheduledReport {
+  id          String   @id @default(uuid())
+  tenantId    String
+  dashboardId String
+  
+  // Report configuration
+  name        String
+  format      String   // pdf, excel, csv
+  schedule    String   // cron expression
+  recipients  Json     // Array of email addresses
+  
+  // Status
+  isActive    Boolean  @default(true)
+  lastRunAt   DateTime?
+  nextRunAt   DateTime?
+  
+  // Timestamps
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tenantId])
+  @@index([isActive, nextRunAt])
+}
